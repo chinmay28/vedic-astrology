@@ -7,7 +7,7 @@ const $ = (s) => document.querySelector(s);
 const view = $('#view');
 const state = { charts: [], places: [], summary: null, tab: 'snapshot',
                 tzs: null, diagram: 'north', installer: null, health: null,
-                weekOpen: false };
+                weekOpen: false, sync: null, routeSeq: 0 };
 
 const esc = (s) => String(s === null || s === undefined ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -138,6 +138,7 @@ function go(hash) { location.hash = hash; }
 
 async function route() {
   const path = location.hash.replace(/^#\/?/, '');
+  state.routeSeq++;                 // whatever was polling for the last view
   $('#tabbar').hidden = true;
   $('#fab').hidden = true;
   view.classList.remove('has-tabs', 'has-fab');
@@ -211,6 +212,7 @@ async function home() {
   dataAction();
   homeTabs('charts');
 
+  const waiting = syncStatus();     // asked alongside, never waited on first
   state.charts = (await api('/api/charts')).charts;
   const cards = state.charts.map((c) => `
     <button class="list-card" data-id="${c.id}">
@@ -220,7 +222,7 @@ async function home() {
         · ${esc(c.ayanamsa)}</div>
     </button>`).join('');
 
-  view.innerHTML = (state.charts.length ? `
+  view.innerHTML = SYNC_SLOT + (state.charts.length ? `
     <input id="filter" type="search" placeholder="Search charts"
            autocomplete="off" style="margin-bottom:12px">
     <div id="cards">${cards}</div>` : `
@@ -231,6 +233,7 @@ async function home() {
     </div>`);
 
   showFab('New chart', '/new');
+  watchSync(waiting, renderSyncNotice);
   view.querySelectorAll('.list-card').forEach((el) => {
     el.onclick = () => go('/chart/' + el.dataset.id);
   });
@@ -268,6 +271,7 @@ async function placesView() {
   dataAction();
   homeTabs('places');
 
+  const waiting = syncStatus();
   const places = await ensurePlaces(true);
   const cards = places.map((p) => `
     <button class="list-card" data-id="${p.id}">
@@ -277,7 +281,7 @@ async function placesView() {
       ${p.notes ? `<div class="meta">${esc(p.notes)}</div>` : ''}
     </button>`).join('');
 
-  view.innerHTML = (places.length ? `
+  view.innerHTML = SYNC_SLOT + (places.length ? `
     <input id="filter" type="search" placeholder="Search places"
            autocomplete="off" style="margin-bottom:12px">
     <div id="cards">${cards}</div>
@@ -291,6 +295,7 @@ async function placesView() {
     </div>`);
 
   showFab('New place', '/places/new');
+  watchSync(waiting, renderSyncNotice);
   view.querySelectorAll('.list-card').forEach((el) => {
     el.onclick = () => go(`/places/${el.dataset.id}/edit`);
   });
@@ -1163,12 +1168,213 @@ function wireReport(s) {
   $('#r-edit').onclick = () => go(`/chart/${id}/edit`);
 }
 
+/* ---------------------------------------------------------------- sync */
+/* Two Janma Kundalis kept holding the same charts and places. The server
+   does all of it (peersync.py); this is where one is pointed at the
+   other, where it says how that is going, and where a record changed on
+   both is asked about. Same-origin fetches and nothing else, so it is
+   the same in a browser, the installed PWA and the Android app. */
+const SYNC_POLL = 15000;
+const SYNC_SLOT = '<div id="sync-notice"></div>';
+
+/* null where the status cannot be read at all - offline, or a server
+   from before syncing - and then nothing about sync is shown. */
+async function syncStatus() {
+  try {
+    state.sync = await api('/api/sync');
+  } catch (e) {
+    state.sync = null;
+  }
+  return state.sync;
+}
+
+/* Render now, then keep the view current for as long as it is the view:
+   the other instance changes things without this page doing anything. */
+async function watchSync(first, render) {
+  const mine = state.routeSeq;
+  render(await first);
+  const again = async () => {
+    if (mine !== state.routeSeq) return;
+    if (!document.hidden) {
+      const st = await syncStatus();
+      if (mine !== state.routeSeq) return;
+      render(st);
+    }
+    setTimeout(again, SYNC_POLL);
+  };
+  setTimeout(again, SYNC_POLL);
+}
+
+const peerLabel = (st) => (st && st.peer_name) || 'the other Janma Kundali';
+
+function ago(iso) {
+  const secs = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (secs < 10) return 'just now';
+  if (secs < 90) return `${secs} seconds ago`;
+  if (secs < 5400) return `${Math.round(secs / 60)} minutes ago`;
+  if (secs < 129600) return `${Math.round(secs / 3600)} hours ago`;
+  return `${Math.round(secs / 86400)} days ago`;
+}
+
+/* On the lists, because the question is asked of whoever opens the app
+   next, not of whoever happens to look under Data & backup. In the
+   scrolling pane, at its top - never anchored to the shell. */
+function renderSyncNotice(st) {
+  const slot = $('#sync-notice');
+  if (!slot) return;
+  const n = st ? st.conflicts.length : 0;
+  slot.innerHTML = n ? `<button class="notice" id="sync-notice-go">
+    ${n === 1 ? 'A change was' : `${n} changes were`} made here and on
+    ${esc(peerLabel(st))} while they were apart.
+    <b>Choose which to keep ›</b></button>` : '';
+  if (n) $('#sync-notice-go').onclick = () => go('/data');
+}
+
+/* The rows worth showing: where both sides still have the record, only
+   what differs; where one deleted it, what the other still says. */
+function conflictRows(c) {
+  const a = c.mine || {}, b = c.theirs || {};
+  const labels = Object.keys(c.mine || c.theirs || {});
+  if (c.mine && c.theirs) return labels.filter((k) => a[k] !== b[k]);
+  return labels.filter((k) => (a[k] || b[k] || '') !== '');
+}
+
+function conflictCard(c, i, other) {
+  const what = !c.mine
+    ? `Deleted here, and changed on ${other} before the two were next in touch.`
+    : !c.theirs
+      ? `Changed here, and deleted on ${other} before the two were next in touch.`
+      : `Changed here and on ${other} before the two were next in touch.`;
+  const cell = (side, k) => side
+    ? (side[k] === '' ? '<span class="muted">(empty)</span>' : esc(side[k]))
+    : '<span class="muted">(deleted)</span>';
+  return `<section class="card conflict">
+    <h2>Which one is right?<span class="chip warn">${esc(c.kind)}</span></h2>
+    <p><b>${esc(c.label)}</b></p>
+    <p class="small muted">${esc(what)} Nothing has been overwritten.</p>
+    <div class="scroll-x"><table class="cmp">
+      <tr><th></th><th>Here</th><th>${esc(other)}</th></tr>
+      ${conflictRows(c).map((k) => `<tr><td>${esc(k)}</td>
+        <td>${cell(c.mine, k)}</td><td>${cell(c.theirs, k)}</td></tr>`).join('')}
+    </table></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn small" data-keep="theirs" data-i="${i}">${
+        c.theirs ? `Keep ${esc(other)}'s` : 'Delete it'}</button>
+      <button class="btn small primary" data-keep="mine" data-i="${i}">${
+        c.mine ? 'Keep this one’s' : 'Keep it deleted'}</button>
+    </div></section>`;
+}
+
+/* The card under Data & backup. Re-rendered from each status the server
+   returns - but never under someone's fingers: a poll that lands while
+   the address is being typed is dropped. */
+function renderSync(st, error) {
+  const box = $('#sync-box');
+  if (!box) return;
+  if (!st) { box.innerHTML = ''; return; }
+  const typing = $('#s-address');
+  if (!error && typing && (typing.value || document.activeElement === typing)
+      && !st.peer && !st.conflicts.length) return;
+  const typed = typing ? typing.value : '';
+
+  const other = peerLabel(st);
+  const last = st.last_sync_at
+    ? `Last synced with ${other} ${ago(st.last_sync_at)}.` : '';
+  const shared = `Saved charts and saved places are kept the same on both.
+    Each carries on by itself while the other is off, and they catch up
+    when it is back.`;
+  const pairForm = `
+    <label for="s-address">The other Janma Kundali's address</label>
+    <input id="s-address" placeholder="raspberrypi.local" autocapitalize="off"
+           autocorrect="off" autocomplete="off" spellcheck="false"
+           inputmode="url" enterkeyhint="go">
+    <p class="hint">A name or an IP address; the port is 8777 unless you
+      give one. That one has to be reachable from this one — this one
+      does not have to be reachable from it.</p>
+    <button class="btn primary" id="s-pair">Sync with it</button>`;
+
+  let body;
+  if (st.peer) {
+    body = `<p><b>${esc(other)}</b><br>
+        <span class="mono small muted">${esc(st.peer)}</span></p>
+      <p class="small muted">${esc(last || 'Not synced yet.')} ${shared}</p>
+      ${st.last_error ? `<p class="hint warn">${esc(st.last_error)} — it
+        will be tried again by itself.</p>` : ''}
+      <div class="row">
+        <button class="btn small" id="s-stop">Stop syncing</button>
+        <button class="btn small primary" id="s-now">Sync now</button>
+      </div>`;
+  } else if (last && st.called) {
+    body = `<p class="small muted">${esc(last)} It calls this one, so there
+        is nothing to set here.</p>
+      <details><summary>Call it from here instead</summary>${pairForm}</details>`;
+  } else {
+    body = `<p class="small muted">Keep this Janma Kundali and another —
+        one on a Pi and one on a laptop, say — holding the same charts and
+        places. Each works by itself while the other is off, and they catch
+        up when it is back. Set it on either one; the other needs nothing
+        set.</p>${pairForm}`;
+  }
+
+  box.innerHTML = st.conflicts.map((c, i) => conflictCard(c, i, other)).join('')
+    + card('Sync with another Janma Kundali',
+           (error ? `<p class="hint warn">${esc(error)}</p>` : '') + body);
+  // A pairing that failed leaves the address there to be corrected.
+  if ($('#s-address') && typed) {
+    $('#s-address').value = typed;
+    const fold = $('#s-address').closest('details');
+    if (fold) fold.open = true;
+  }
+
+  const run = async (label, path, payload) => {
+    busy(true, label);
+    try {
+      state.sync = await api(path, { method: 'POST',
+                                     body: JSON.stringify(payload || {}) });
+      state.places = [];              // what is saved may just have changed
+      renderSync(state.sync);
+    } catch (err) {
+      const now = await syncStatus();
+      renderSync(now || st, err.message);
+    } finally {
+      busy(false);
+    }
+  };
+  const pair = () => {
+    const address = $('#s-address').value.trim();
+    if (!address) return toast('Type the other one’s address first', true);
+    run('Syncing…', '/api/sync/pair', { address });
+  };
+  if ($('#s-pair')) {
+    $('#s-pair').onclick = pair;
+    $('#s-address').onkeydown = (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); pair(); }
+    };
+  }
+  if ($('#s-now')) $('#s-now').onclick = () => run('Syncing…', '/api/sync/run');
+  if ($('#s-stop')) {
+    $('#s-stop').onclick = () => {
+      if (!confirm('Stop syncing? Both keep everything they hold now; '
+                   + 'changes made from here on stay where they are made.')) return;
+      run('Stopping…', '/api/sync/unpair');
+    };
+  }
+  box.querySelectorAll('[data-keep]').forEach((b) => {
+    b.onclick = () => {
+      const c = st.conflicts[+b.dataset.i];
+      run('Saving your choice…', '/api/sync/resolve',
+          { kind: c.kind, key: c.key, keep: b.dataset.keep });
+    };
+  });
+}
+
 /* ---------------------------------------------------------------- data */
 async function dataView() {
   setTitle('Data & backup');
+  const waiting = syncStatus();
   const health = await api('/api/health');
   state.health = health;
-  view.innerHTML = card('Backups', `
+  view.innerHTML = '<div id="sync-box"></div>' + card('Backups', `
       <p class="small muted">Open formats only: a JSON document, per-table
          CSV, or the SQLite file itself. The JSON backup carries charts
          and saved places together.</p>
@@ -1208,6 +1414,7 @@ async function dataView() {
       <button class="btn" id="d-install">Install app</button>
       <p class="small muted" id="d-install-note">On iOS: Share → Add to Home Screen.</p>`));
 
+  watchSync(waiting, renderSync);
   $('#d-json').onclick = () => download('/api/export/charts.json', 'kundali-charts.json');
   $('#d-csv').onclick = () => download('/api/export/charts.csv', 'kundali-charts.csv');
   $('#d-places').onclick = () => download('/api/export/places.csv', 'kundali-places.csv');

@@ -20,10 +20,13 @@ WorkingDirectory=/var/lib/kundali
 ExecStart=/opt/kundali/venv/bin/kundali-web --host 0.0.0.0 --port 8777 --db /var/lib/kundali/kundali.sqlite
 Environment=KUNDALI_DB=/var/lib/kundali/kundali.sqlite
 Environment=PYTHONUNBUFFERED=1
-# Place search and timezone inference are the only outbound calls this app
-# makes. Uncomment to seal the install; the GUI then hides the search box and
-# asks for coordinates and the timezone by hand.
+# Place search and timezone inference are the only calls this app makes to
+# the internet. Uncomment to seal the install; the GUI then hides the search
+# box and asks for coordinates and the timezone by hand. (Sync, once paired
+# in the GUI, calls the one install it was pointed at - see DEPLOYMENT.md.)
 #Environment=KUNDALI_GEOCODER=off
+# What this install calls itself to one it syncs with (default: the hostname).
+#Environment=KUNDALI_NAME=
 Restart=on-failure
 RestartSec=3
 

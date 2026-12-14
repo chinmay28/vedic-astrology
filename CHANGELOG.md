@@ -13,6 +13,38 @@ commit whose own version has a section here. To cut a release, rename
 `## Unreleased` to the version that commit builds (`python3
 scripts/version.py`, with a `v`) in the commit itself.
 
+## Unreleased
+
+### Sync
+
+- **Two Janma Kundalis can be kept the same.** *Data & backup* has a new
+  *Sync with another Janma Kundali*: give either one the other's address and
+  both end up with the same saved charts and saved places, and stay that way.
+  Each keeps working by itself while the other is off and catches up when it
+  is back. Only the one you give the address to has to be able to reach the
+  other.
+- **A change made on both is asked about.** If the same chart or place was
+  changed on both before they next spoke — or changed on one and deleted on
+  the other — nothing is overwritten: both show the two versions side by side
+  (only the fields that differ) until you choose one, on either. A notice sits
+  at the top of the Charts and Places lists while a choice is waiting.
+- The same chart entered separately on both, or the same backup restored on
+  both, becomes one record rather than two.
+- It is all in the server's web app, so it is the same in a browser, the
+  installed PWA and Janma Kundali for Android; the Android app itself is
+  unchanged. Sync moves saved records and nothing else: no chart is recomputed
+  and no timezone is looked up because of it. See *Syncing two Janma Kundalis*
+  in the README, and DEPLOYMENT.md for what has to be reachable.
+- Upgrading: an existing database is upgraded in place the first time the new
+  version opens it (two columns per table and four small tables are added;
+  nothing is rewritten), after the installers have taken their usual backup.
+
+### Fixed
+
+- A request body sent to a route that takes no input is now read off the
+  connection instead of being left to be parsed as the start of the next
+  request on a kept-alive connection.
+
 ## v2026.11.29
 
 **Downloads:** **`janma-kundali.apk`** (new: Janma Kundali for Android — on

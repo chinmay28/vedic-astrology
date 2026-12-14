@@ -187,6 +187,22 @@ main.has-fab { padding-bottom: 88px; }
   border-left: 2px solid var(--line); padding-left: 10px; margin: 10px 0;
 }
 
+.hint.warn { border-left-color: var(--warn); color: var(--warn); font-style: normal; }
+
+/* A sync conflict is waiting: at the top of the scrolling pane, in flow
+   like everything else in it. */
+.notice {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; font: inherit;
+  font-size: 14px; color: var(--ink);
+  background: rgba(224, 145, 58, .12); border: 1px solid #5a4020;
+}
+.notice b { display: block; margin-top: 4px; color: var(--warn); font-weight: 500; }
+.card.conflict { border-color: #5a4020; }
+/* The two copies side by side; values wrap, since notes can be long. */
+table.cmp td { white-space: normal; vertical-align: top; overflow-wrap: anywhere; }
+table.cmp td:first-child { color: var(--muted); white-space: nowrap; }
+
 .list-card {
   display: block; width: 100%; text-align: left; cursor: pointer;
   background: var(--panel); border: 1px solid var(--line);

@@ -49,6 +49,9 @@ services:
       # KUNDALI_GEOCODER=off in .env for an install that must never reach
       # the internet (the GUI then asks for both by hand).
       - KUNDALI_GEOCODER=${KUNDALI_GEOCODER:-}
+      # What this install calls itself to one it syncs with. A container's
+      # own hostname is its id, so the installer puts the host's name here.
+      - KUNDALI_NAME=${KUNDALI_NAME:-}
     # Hardening, matching the systemd unit in deploy/.
     read_only: true     # the rootfs is immutable; /data and /tmp are the exceptions
     tmpfs:

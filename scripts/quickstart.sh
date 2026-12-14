@@ -55,6 +55,8 @@
 #   BACKUP_DIR       host backup directory (default: /var/lib/kundali/backups)
 #   BACKUP_KEEP      backups kept          (default: 10)
 #   INSTALL_DOCKER   auto | never          install Docker if missing (default: auto)
+#   KUNDALI_NAME     what this install calls itself to one it syncs with
+#                    (default: this host's name)
 #   KUNDALI_GEOCODER city search index     (default: Open-Meteo's public one;
 #                                           'off' seals the install: no search
 #                                           box, and the timezone is asked for
@@ -101,6 +103,9 @@ BACKUP_DIR="${BACKUP_DIR:-/var/lib/kundali/backups}"
 BACKUP_KEEP="${BACKUP_KEEP:-10}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-auto}"
 GEOCODER="${KUNDALI_GEOCODER:-}"   # empty = the built-in default index
+# What this install calls itself to one it syncs with. The container's own
+# hostname is its id, which tells nobody anything, so default to the host's.
+NAME="${KUNDALI_NAME:-$(hostname 2>/dev/null || true)}"
 
 SRC_DIR="$PREFIX/src"
 IMAGE="kundali-web:local"
@@ -323,6 +328,8 @@ KUNDALI_VERSION_DATE=$VERSION_DATE
 # City search index for the Places tab. Empty = the built-in default;
 # 'off' seals the install and hides the search box. See DEPLOYMENT.md.
 KUNDALI_GEOCODER=$GEOCODER
+# What this install calls itself to another Janma Kundali it syncs with.
+KUNDALI_NAME=$NAME
 ENV
 ok "wrote $SRC_DIR/.env (bind $BIND, port $PORT, version ${VERSION_DATE:-????-??} patch ${VERSION_PATCH:-unknown})"
 
