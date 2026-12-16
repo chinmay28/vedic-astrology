@@ -11,6 +11,13 @@ Contract:
     * Two tables, same shape of API: `list/get/create/update/delete` for
       charts, `places_*` for places. A place is only a coordinate book -
       nothing computes from it, it just fills a chart form in.
+    * Every chart and place also carries a `uid` (the same record on two
+      instances has the same one; ids are each database's own) and a
+      version vector `vv`, both kept by SQL triggers so that every write
+      path is counted without having to remember to - see `_migrate`.
+      Neither appears in the dicts this module returns; they are
+      syncstore.py's business. A database written before they existed
+      is upgraded in place the first time it is opened.
 """
 from __future__ import annotations
 
@@ -20,6 +27,8 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import available_timezones
@@ -28,6 +37,11 @@ AYANAMSAS = ("raman", "lahiri")
 FIELDS = ("name", "birth_date", "birth_time", "tz", "lat", "lon", "place",
           "ayanamsa", "varsha_years", "notes")
 PLACE_FIELDS = ("name", "lat", "lon", "tz", "notes")
+# What a chart or a place *says* - the columns a change to which is a
+# change, and so the ones the sync triggers watch.
+CONTENT = {"charts": FIELDS, "places": PLACE_FIELDS}
+# The name each table's records go by in tombstones and conflicts.
+KINDS = {"charts": "chart", "places": "place"}
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIME = re.compile(r"^\d{2}:\d{2}$")
 
@@ -61,6 +75,114 @@ CREATE TABLE IF NOT EXISTS places (
 """
 
 
+# Syncing with another Janma Kundali (see syncstore.py). Everything about
+# it lives in this one file, so it is in /data and in the installers'
+# backups along with the charts it describes.
+SYNC_SCHEMA = """
+-- This database's own name in every version vector, and whether a sync
+-- is being applied right now: the triggers count changes made here, and
+-- what a sync writes is somebody else's change, already counted.
+CREATE TABLE IF NOT EXISTS sync_local (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    instance TEXT    NOT NULL,
+    applying INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO sync_local (id, instance)
+    VALUES (1, lower(hex(randomblob(8))));
+
+-- What has been deleted, and the version it was deleted at, so the other
+-- instance can tell a record that was removed from one it never heard of.
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+    kind       TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    vv         TEXT NOT NULL,
+    label      TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (kind, key)
+);
+
+-- Records both instances changed while out of touch, as of the last
+-- sync: the other side's copy (empty where it deleted the record) is
+-- kept here until somebody says which to keep.
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    kind     TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    label    TEXT NOT NULL DEFAULT '',
+    theirs   TEXT NOT NULL DEFAULT '',
+    their_vv TEXT NOT NULL,
+    PRIMARY KEY (kind, key)
+);
+
+-- Small things about this install: which instance it calls.
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+_INSTANCE = "(SELECT instance FROM sync_local)"
+_NOT_APPLYING = "(SELECT applying FROM sync_local) = 0"
+
+
+def _bumped(vv: str) -> str:
+    """SQL for the version `vv` (a column expression) with one more change
+    by this instance. A column that is not JSON counts as empty."""
+    path = f"'$.\"' || {_INSTANCE} || '\"'"
+    safe = f"CASE WHEN json_valid({vv}) THEN {vv} ELSE '{{}}' END"
+    return (f"json_set({safe}, {path}, "
+            f"COALESCE(json_extract({safe}, {path}), 0) + 1)")
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    """Bring a database of any age up to the sync schema. Additive and
+    idempotent: columns are added, rows that have no uid or version are
+    given one, nothing is rewritten - so the copy an installer took
+    before an upgrade still opens under the old code, and so does this
+    one (the triggers live in the file and keep counting for it)."""
+    c.executescript(SYNC_SCHEMA)
+    for table, fields in CONTENT.items():
+        have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        if "uid" not in have:
+            c.execute(f"ALTER TABLE {table} "
+                      "ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
+        if "vv" not in have:
+            c.execute(f"ALTER TABLE {table} "
+                      "ADD COLUMN vv TEXT NOT NULL DEFAULT '{}'")
+        # What was already here is this instance's, at its first version.
+        c.execute(f"UPDATE {table} SET uid = lower(hex(randomblob(16))) "
+                  "WHERE uid = ''")
+        c.execute(f"UPDATE {table} SET vv = json_object({_INSTANCE}, 1) "
+                  "WHERE vv = '{}' OR NOT json_valid(vv)")
+        c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_uid "
+                  f"ON {table} (uid)")
+
+        # The triggers are what keeps the versions honest: the API, a
+        # restore from backup and whatever is written next are all
+        # counted. A row a sync writes arrives with its uid and version
+        # (so the insert trigger passes it by) and under `applying`.
+        changed = " OR ".join(f"OLD.{f} IS NOT NEW.{f}" for f in fields)
+        c.executescript(f"""
+            CREATE TRIGGER IF NOT EXISTS {table}_sync_insert
+            AFTER INSERT ON {table} WHEN NEW.uid = '' BEGIN
+                UPDATE {table} SET uid = lower(hex(randomblob(16))),
+                                   vv = json_object({_INSTANCE}, 1)
+                WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS {table}_sync_update
+            AFTER UPDATE OF {", ".join(fields)} ON {table}
+            WHEN {_NOT_APPLYING} AND ({changed}) BEGIN
+                UPDATE {table} SET vv = {_bumped("vv")} WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS {table}_sync_delete
+            AFTER DELETE ON {table}
+            WHEN {_NOT_APPLYING} AND OLD.uid != '' BEGIN
+                INSERT OR REPLACE INTO sync_tombstones (kind, key, vv, label)
+                VALUES ('{KINDS[table]}', OLD.uid, {_bumped("OLD.vv")},
+                        OLD.name);
+            END;
+        """)
+
+
 def default_db_path() -> str:
     """XDG data dir, overridable with $KUNDALI_DB."""
     env = os.environ.get("KUNDALI_DB")
@@ -76,7 +198,7 @@ def _now() -> str:
 
 
 class Store:
-    """CRUD over the `charts` table. One instance per server."""
+    """CRUD over the `charts` and `places` tables. One instance per server."""
 
     def __init__(self, path: str) -> None:
         self.path = path
@@ -84,10 +206,12 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._mem = (sqlite3.connect(path, check_same_thread=False)
                      if path == ":memory:" else None)
+        self._mem_lock = threading.RLock()
         with self._conn() as c:
             c.executescript(SCHEMA)
             if self._mem is None:
                 c.execute("PRAGMA journal_mode=WAL")
+            _migrate(c)
 
     def _conn(self) -> sqlite3.Connection:
         if self._mem is not None:          # tests: keep the one handle
@@ -98,17 +222,65 @@ class Store:
         c.execute("PRAGMA foreign_keys=ON")
         return c
 
+    @contextmanager
+    def _tx(self, write: bool = True):
+        """One transaction on one connection: everything inside is
+        applied or none of it, and every read in it sees the same
+        database. For writing, `BEGIN IMMEDIATE` takes the write lock up
+        front, so a merge never reads, waits and then finds the database
+        moved under it; `write=False` is a plain snapshot that blocks
+        nobody. Hold it for database work only - never across a network
+        call."""
+        c = self._conn()
+        if self._mem is not None:
+            self._mem_lock.acquire()
+        before, c.isolation_level = c.isolation_level, None
+        try:
+            c.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            try:
+                yield c
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+            c.execute("COMMIT")
+        finally:
+            if self._mem is None:
+                c.close()
+            else:
+                c.isolation_level = before
+                self._mem_lock.release()
+
+    # -- settings -------------------------------------------------------
+    def setting(self, key: str) -> str:
+        """A stored setting, or '' where it was never set."""
+        with self._conn() as c:
+            r = c.execute("SELECT value FROM settings WHERE key=?",
+                          (key,)).fetchone()
+        return r[0] if r else ""
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._conn() as c:
+            c.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (key, value))
+
     # -- rows, table-agnostic ------------------------------------------
+    @staticmethod
+    def _cols(table: str) -> str:
+        """The columns a record is to the rest of the app. `uid` and `vv`
+        are sync's bookkeeping and stay out of the API and the backups."""
+        return ", ".join(("id", *CONTENT[table], "created_at", "updated_at"))
+
     def _rows(self, table: str) -> list[dict]:
         with self._conn() as c:
-            rows = c.execute(f"SELECT * FROM {table} "
+            rows = c.execute(f"SELECT {self._cols(table)} FROM {table} "
                              "ORDER BY name COLLATE NOCASE").fetchall()
         return [dict(r) for r in rows]
 
     def _row(self, table: str, row_id: int) -> dict | None:
         with self._conn() as c:
-            r = c.execute(f"SELECT * FROM {table} WHERE id=?",
-                          (row_id,)).fetchone()
+            r = c.execute(f"SELECT {self._cols(table)} FROM {table} "
+                          "WHERE id=?", (row_id,)).fetchone()
         return dict(r) if r else None
 
     def _insert(self, table: str, fields: tuple, rec: dict) -> dict:

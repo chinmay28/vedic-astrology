@@ -138,6 +138,10 @@ degrees, nakshatras, dasha dates, solar-return dates, muntha houses,
 aspect pairs, yoga detection, DST correctness). If they fail, the
 ephemeris contract has drifted.
 
+`tests/test_sync.py` covers syncing two installs: the verdict table case by
+case, the merge store-to-store, and two real servers on ephemeral ports —
+one of them switched off and brought back with a conflict waiting.
+
 The Android app's own tests are JVM tests (`cd apps/android && ./gradlew
 :core:test`); its page bridge and icons are checked from here by
 `tests/test_android_bridge.py` (needs Node) and `tests/test_android_icons.py`.
@@ -184,7 +188,7 @@ the [Android guide](docs/android.md) covers the rest.
 | Strength | SAV bar chart with the 30/24-bindu thresholds, BAV table, Vimshopaka, Shodashavarga, Maitri, Avasthas |
 | Shani | Sade Sati severity grading, current/next phase with Murti, lifetime table |
 | Report | **PDF download**, single-file HTML, JSON, positions CSV, dasha CSV — with an as-of date and varsha years you pick on the page (blank means this year and next) |
-| Data | Backups as JSON / CSV / the raw `kundali.sqlite`, plus JSON restore |
+| Data | Backups as JSON / CSV / the raw `kundali.sqlite`, plus JSON restore; **sync with another Janma Kundali** |
 
 Reports downloaded from the GUI are produced by `report.py` and
 `html_report.py` — the same code the CLI runs, so a PDF from the phone
@@ -240,7 +244,8 @@ in `Asia/Karachi`, both half an hour out. A question beats a plausible
 lie.
 
 Typing a town name is optional convenience, and the only thing in this
-project that talks to the internet. Pressing *Search* sends that name (and
+project that talks to the internet (sync, below, calls the one other Janma
+Kundali you point it at and nothing else). Pressing *Search* sends that name (and
 nothing else) to Open-Meteo's public GeoNames index, which answers with
 coordinates **and the IANA timezone** — the part people most often get
 wrong. Saving a chart whose zone is not known yet asks the same index
@@ -258,6 +263,45 @@ that URL. With search off — or simply offline — every form still works:
 type the coordinates and the zone in, as the CLI always has. The CLI's
 `--tz` stays required for the same reason: it has no lookup and must not
 invent one.
+
+### Syncing two Janma Kundalis
+
+Two Janma Kundalis — one on a Pi and one on a laptop, say, or one at each
+end of the family — can be kept holding the same saved charts and saved
+places. In **⋯ (Data & backup) → Sync with another Janma Kundali** on either
+one, give the other's address (`raspberrypi.local`, `192.168.1.5:8777`; the
+port is 8777 unless you give one). That one then calls the other every half
+minute, and straight away after a change; the other needs nothing set.
+
+**Only the one being called has to be reachable.** An install that listens on
+`127.0.0.1` only can still be the one you give the address to, as long as the
+other publishes its port (`KUNDALI_BIND` / `HOST` — see
+[DEPLOYMENT.md](DEPLOYMENT.md#syncing-two-installs)). If both are reachable,
+set it on whichever you like.
+
+**Each is whole by itself.** Both have their own database and neither depends
+on the other being up. Add a chart, correct a birth time or delete a place
+while the other is switched off, and it arrives there at the first sync after
+it is back — whichever of the two was away, and whichever of them was changed.
+
+**A conflict is asked about, never guessed.** Where the same chart or place
+was changed on both before they were next in touch — or changed on one and
+deleted on the other — neither copy is overwritten. Both show the two versions
+side by side (name, date, time, place, timezone, ayanamsa… only where they
+differ), at the top of the Charts and Places lists and under Data & backup,
+until you pick one on either; the choice then reaches the other by itself.
+Changes to different records never conflict, and neither does making the same
+change twice. The same chart entered separately on both is one chart, not two.
+
+What is shared is what you saved: charts and places, exactly as stored. A
+chart's timezone travels with it and is never looked up again on arrival, and
+nothing is computed because of a sync. Everything about syncing lives in the
+same SQLite file as the charts. It works the same in a browser, the installed
+PWA and Janma Kundali for Android, because all of it happens on the servers.
+
+There is no password to give, because the web app has none: syncing two
+installs gives each exactly what anyone who can open the other already has.
+Pair across a network you would open the app on.
 
 ## Credits
 

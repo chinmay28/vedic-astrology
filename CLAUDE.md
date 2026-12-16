@@ -56,11 +56,16 @@ The package is a layered pipeline: ephemeris → pure computation → rendering.
   construction path for the whole tool. `__main__.py` delegates to it.
 - `webapp/` — mobile-first web GUI, stdlib only, layered the same way:
   `store.py` (saved charts and saved places in one SQLite file + input
-  validation), `service.py` (record → JSON payload / report bytes),
-  `geocode.py` (the optional city lookup, and the only outbound call in
-  the project), `server.py` (`ThreadingHTTPServer`, JSON API + static
+  validation + the sync schema and its triggers), `service.py` (record →
+  JSON payload / report bytes), `geocode.py` (the optional city lookup),
+  `vv.py` (version vectors and `decide()`, the verdict on two copies of
+  a record - pure), `syncstore.py` (a store's shareable state out, another
+  instance's state folded in, conflicts parked and resolved - no network),
+  `peersync.py` (pairing, the exchange, the background loop - the
+  carrying), `server.py` (`ThreadingHTTPServer`, JSON API + static
   shell), `static/` (no build step: hand-written HTML/CSS/JS, service
-  worker, manifest).
+  worker, manifest). `geocode.py` and `peersync.py` are the only two
+  modules that make an outbound call; a test pins that.
 
 ## Invariants and conventions
 
@@ -98,6 +103,53 @@ The package is a layered pipeline: ephemeris → pure computation → rendering.
   would. Cache derived-from-the-chart work this way rather than caching
   a whole payload: the reports mix natal values, which never change,
   with as-of-today ones, which must not be frozen.
+- **Sync keeps two instances holding the same charts and places, and is
+  three layers that must stay three.** `vv.decide()` is the whole verdict
+  table and is tested case by case with no I/O - do not decide anywhere
+  else. `syncstore.py` does what it says, in one `Store._tx()` transaction
+  per merge. `peersync.py` only carries: one `POST /api/sync/exchange` in
+  which the callee folds in the caller's state and answers with its own,
+  so either half can be lost or repeated. Rules:
+  - *Every write is counted by SQL triggers* (`store._migrate`), not by
+    the code that writes, so a new write path cannot forget to. A sync's
+    own writes run under `sync_local.applying`, inside the transaction,
+    and are not counted. Adding a column a person can edit means adding
+    it to `FIELDS`/`PLACE_FIELDS` (the triggers are generated from them
+    - an existing database needs its `*_sync_update` trigger dropped and
+    recreated in `_migrate`) and to `syncstore`'s `shown`.
+  - *A conflict is parked, never guessed*: both copies stay as they are
+    until a person picks one, and the pick is written at a version that
+    has seen both **plus a bump of this instance's own counter**. That
+    bump is deliberate (hostman's reference omits it): without it two
+    people settling the same conflict differently, one on each side, end
+    up with different records at an identical version, which nothing
+    would ever notice.
+  - *Sync moves stored records and computes nothing.* No `service.py`
+    call, no geocode lookup; a chart's stored timezone arrives as stored.
+    Arriving records go through `validate()` as a gate, and one that
+    fails is skipped, not fatal. A test pins both.
+  - *Records made separately that share a birth identity* (the rule
+    `import_json` matches by) are folded into one under the smaller uid -
+    `reconcile()` - and then compared like any pair. A chart does not
+    reference a place, so the two kinds merge independently.
+  - *All sync state is in the SQLite file* (`settings`, `sync_*`, the
+    `uid`/`vv` columns): it must stay in `/data` and in the installers'
+    backups, never in a file of its own. `uid` and `vv` stay out of the
+    API dicts, the CSVs and the JSON backup. The migration is additive
+    and idempotent, and old code still runs on a migrated file - keep
+    that, because both installers roll back.
+  - *No lock across the network*: not `service._LOCK`, not a SQLite
+    transaction. The loop is a daemon thread outside `_inflight`; it must
+    never be what a SIGTERM waits for. Pair/run/resolve are ordinary
+    requests and are drained like any other.
+  - *No authentication, like the rest* - do not add a pairing secret
+    without adding real auth to everything. A copy of the database file
+    shares its instance name and is refused as a peer (`SelfPeer`).
+  - The GUI half is plain same-origin fetches, identical in a browser,
+    the PWA and the Android web view: nothing about sync may be gated on
+    `inApp()`, the Android app needs no change for it, and `/api/sync`
+    is in `sw.js`'s `NEVER_CACHE` because a cached "synced a minute ago"
+    is a lie. The conflict notice lives in the scrolling pane.
 - **The web app is called Janma Kundali; the package and commands are
   not.** (It was called Jataka until v1.5 — that name should not come
   back anywhere.) "Janma Kundali" is the display name only: `<title>`,
@@ -203,9 +255,11 @@ The package is a layered pipeline: ephemeris → pure computation → rendering.
   all - `--tz` stays required there. The web app's **Places** tab (a
   `places` table in the same SQLite file, no computation attached) and
   `webapp/geocode.py` are the one exception, and a narrow one: a single
-  outbound GET, only when someone searches or saves a chart whose zone is
-  not known yet, only when `$KUNDALI_GEOCODER` is not `off`, and every
-  form still works with the lookup dead. Keep it that way - no background
+  outbound GET (the only call to the internet; `peersync.py` calls the
+  one paired instance and nothing else), only when someone searches or
+  saves a chart whose zone is not known yet, only when
+  `$KUNDALI_GEOCODER` is not `off`, and every form still works with the
+  lookup dead. Keep it that way - no background
   lookups, and never make an already-saved chart depend on a network call.
 - **The timezone is inferred from the birthplace, never asked for and
   never guessed.** A picked place or search hit brings its own zone;

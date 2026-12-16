@@ -52,6 +52,7 @@ curl -fsSL …/scripts/quickstart.sh | sudo KUNDALI_BIND=127.0.0.1 PORT=9090 bas
 | `BACKUP_KEEP` | `10` | Backups kept |
 | `INSTALL_DOCKER` | `auto` | `never` to fail instead of installing Docker |
 | `KUNDALI_GEOCODER` | Open-Meteo's index | `off` disables the city search and timezone inference; a URL points it elsewhere. Set it in `.env` beside the compose file — see [Place search and timezone inference](#place-search-and-timezone-inference). |
+| `KUNDALI_NAME` | the host's name | What this install calls itself to one it syncs with — see [Syncing two installs](#syncing-two-installs) |
 
 On a Pi the first build takes roughly 5-15 minutes (longer on a Pi 3, or on
 32-bit Pi OS where pyswisseph compiles from source); later runs reuse
@@ -179,6 +180,9 @@ curl -fsSL …/scripts/install-systemd.sh | sudo PORT=9090 KUNDALI_REF=v1.4.0 ba
 | `BACKUP_KEEP` | `10` | Pre-upgrade database snapshots to keep |
 | `KUNDALI_GEOCODER` | Open-Meteo's index | `off` disables the city search and timezone inference — see [Place search and timezone inference](#place-search-and-timezone-inference) |
 
+The service calls itself by the machine's hostname to an install it syncs
+with; add `Environment=KUNDALI_NAME=…` to the unit for another name.
+
 Running two instances on one host: give each its own `KUNDALI_SERVICE`,
 `KUNDALI_PREFIX`, `KUNDALI_DATA_DIR` and `PORT`.
 
@@ -261,7 +265,9 @@ endpoint — it takes a proper SQLite backup with the WAL folded in.
 The **Places** tab and the birthplace box on the chart form can look a
 city or town up instead of asking for coordinates, and work out the
 timezone from the birthplace so nobody has to type one. Those lookups are
-the only thing in this project that leaves the machine:
+the only thing in this project that goes to the internet (the one other
+outbound call, [sync](#syncing-two-installs), goes to the install you paired
+and nowhere else, and is not made at all until you pair one):
 
 * One outbound `GET` per lookup, made by the server (never by the phone),
   to `$KUNDALI_GEOCODER` — Open-Meteo's public GeoNames index by default.
@@ -299,6 +305,73 @@ and the API answers `400` rather than storing something plausible: the
 only offline alternative — nearest city in the tz database's own table —
 places Indian births in `Asia/Colombo` or `Asia/Karachi`, half an hour
 out, which is the exact class of error this tool exists to avoid.
+
+## Syncing two installs
+
+Two installs can be kept holding the same saved charts and places: in the web
+app, **⋯ (Data & backup) → Sync with another Janma Kundali**, on either one,
+takes the other's address. The README has the user's view of it; this is
+what an operator needs to know.
+
+**Who has to be reachable.** The install you give the address to (the
+*caller*) makes every request: one `POST /api/sync/exchange` to the other
+every 30 seconds, and at once after a local change. The other never calls
+back. So only the called install has to accept connections from the caller:
+
+| The called install runs under | It is reachable when |
+|---|---|
+| Docker (`quickstart.sh`) | `KUNDALI_BIND=0.0.0.0` — the installer's default. A hand-run `docker compose up` publishes on `127.0.0.1` unless `KUNDALI_BIND` says otherwise. |
+| systemd (`install-systemd.sh`) | `HOST=0.0.0.0` — the installer's default |
+| by hand | `kundali-web --host 0.0.0.0` (the default is `127.0.0.1`) |
+
+An install kept on `127.0.0.1` can still be the caller. Two installs that are
+both loopback-only cannot sync. The address may be a name, an IP address with
+or without a port (8777 is assumed), or a full `https://` URL for an install
+behind a reverse proxy. The call goes straight to that address and ignores
+`HTTP_PROXY`/`HTTPS_PROXY`. A containerised caller reaches a LAN peer through
+Docker's default outbound networking; nothing needs publishing for it.
+
+**No authentication, as everywhere else.** `/api/sync/*` is as open as
+`/api/charts`: whoever can reach the port can read and write every chart
+already, and pairing adds nothing to that. If the called install sits behind
+a proxy that asks for a password, the caller cannot answer it — pair over
+the LAN, VPN or tailnet address instead.
+
+**Where it is kept.** The paired address, each record's version, the
+deletions and any conflict waiting for a choice are all in `kundali.sqlite`
+(the `settings` and `sync_*` tables, and a `uid` and `vv` column on `charts`
+and `places`). Nothing is written anywhere else, so the read-only container
+and the installers' backups cover it with no change. The first start after
+upgrading adds those to an existing database in place.
+
+**When one is down** the other carries on; the caller shows *could not reach
+…* under Data & backup, logs it once, and keeps trying every 30 seconds. The
+sync loop is a background thread that never holds up shutdown: `docker stop`
+and `systemctl restart` drain and exit exactly as before.
+
+**Naming.** Each install tells the other what it is called, for the GUI to
+show: `$KUNDALI_NAME`, or else the hostname. The Docker installer writes the
+host's name into `.env` because a container's own hostname is its id.
+
+**Two things to know about copies of the database:**
+
+* *A second install seeded by copying `kundali.sqlite` cannot be paired with
+  the first* — the copy answers to the same internal name, so the two could
+  not tell their changes apart, and pairing says so. Start the second install
+  empty and pair it (it receives everything), or seed it from the JSON backup.
+* *Putting an old copy of the file back on a paired install winds its
+  change counts back.* The other install then holds the newer version of
+  everything changed since, and gives it back at the next sync — which is
+  usually what you want after a mishap, but it also means an edit made on the
+  restored copy can lose to the version the other already had. To really go
+  back in time, stop syncing on the caller first, or restore from the JSON
+  backup instead (that is ordinary editing, counted like any other). The
+  installers' own rollback restores a snapshot seconds old and is not
+  affected.
+
+Different versions sync as long as they agree on the exchange format; if they
+do not, pairing says *different versions … update both*, and an install from
+before syncing existed is reported as too old.
 
 ## Exposing it safely
 

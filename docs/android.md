@@ -80,6 +80,17 @@ The settings are also on the **Data & backup** screen (*This app → App
 settings*), and on the screen the app shows when it cannot reach the
 server. They hold the server's address and *Open reports after saving*.
 
+## Syncing two servers
+
+**Data & backup → Sync with another Janma Kundali** is there in the app
+exactly as in a browser: it pairs the server this app is showing with another
+Janma Kundali server, and the two then hold the same saved charts and places.
+If a chart was changed on both while they were out of touch, the app asks
+which version to keep — at the top of the Charts and Places lists, and under
+Data & backup. All of it is done by the servers; the app only shows it, so it
+needs no permission and no setting of its own. See *Syncing two Janma
+Kundalis* in the [README](../README.md).
+
 ## When the server cannot be reached
 
 The app shows what went wrong, with **Retry** and **App settings**. Pages
