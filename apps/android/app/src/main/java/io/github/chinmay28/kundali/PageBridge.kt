@@ -8,6 +8,7 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -61,12 +62,27 @@ class PageBridge(
     private val needsLateInjection: Boolean
         get() = !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
+    private var documentStart: ScriptHandler? = null
+
     @SuppressLint("RequiresFeature")
     fun install(web: WebView) {
         if (!supported) return
         val rules = setOf(origin.toString())
         WebViewCompat.addWebMessageListener(web, OBJECT_NAME, rules, this)
-        if (!needsLateInjection) WebViewCompat.addDocumentStartJavaScript(web, script(), rules)
+        if (!needsLateInjection) documentStart = WebViewCompat.addDocumentStartJavaScript(web, script(), rules)
+    }
+
+    /**
+     * Takes the script and the object back off [web] — before the web view
+     * is moved to another server (failover), whose own bridge is then
+     * installed for that origin alone.
+     */
+    @SuppressLint("RequiresFeature")
+    fun uninstall(web: WebView) {
+        if (!supported) return
+        WebViewCompat.removeWebMessageListener(web, OBJECT_NAME)
+        documentStart?.remove()
+        documentStart = null
     }
 
     /** For web views without document-start scripts: run it as the page starts. */

@@ -6,12 +6,17 @@
     <PreferenceCategory
         app:iconSpaceReserved="false"
         app:title="@string/pref_cat_server">
-        <EditTextPreference
+        <!-- The list ("Connect to a server") is its own screen: ServersActivity. -->
+        <Preference
             app:iconSpaceReserved="false"
-            app:key="server_address"
+            app:key="servers"
             app:singleLineTitle="false"
-            app:title="@string/pref_address"
-            app:useSimpleSummaryProvider="true" />
+            app:title="@string/servers_title" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="failover_history"
+            app:singleLineTitle="false"
+            app:title="@string/history_title" />
     </PreferenceCategory>
 
     <PreferenceCategory

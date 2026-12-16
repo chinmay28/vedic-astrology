@@ -4,6 +4,11 @@
     <!-- The server is on another machine; the app is its window. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- "Couldn't reach A — switched to B" (Android 13+). Asked for when a
+         second server is saved, which is when failover becomes possible; the
+         app works without it, with the notice inside the app only. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- allowBackup off: the address of a server on a private network has no
          business in somebody else's cloud backup, and the charts themselves
          live on the server, which has its own backups (Data & backup). -->
@@ -51,6 +56,19 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- "Connect to a server": the list failover follows. -->
+        <activity
+            android:name=".ServersActivity"
+            android:exported="false"
+            android:label="@string/servers_title"
+            android:theme="@style/Theme.Kundali.Settings" />
+
+        <activity
+            android:name=".FailoverHistoryActivity"
+            android:exported="false"
+            android:label="@string/history_title"
+            android:theme="@style/Theme.Kundali.Settings" />
 
         <!-- "Save to Downloads" at the front of the share sheet. Exported
              because the share sheet launches it, but it copies only from the

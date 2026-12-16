@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReportsTest {
-    private val on = AppConfig(serverAddress = "pi.local")
+    private val on = AppConfig(servers = ServerList.migrate("pi.local"))
     private val off = on.copy(openReports = false)
 
     @Test
