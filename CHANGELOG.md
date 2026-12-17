@@ -13,6 +13,28 @@ commit whose own version has a section here. To cut a release, rename
 `## Unreleased` to the version that commit builds (`python3
 scripts/version.py`, with a `v`) in the commit itself.
 
+## v2026.12.32
+
+### Android app
+
+- **More than one server, and failover between them.** *App settings →
+  Connect to a server* is now a list: add servers (each with an optional
+  name), edit them, move them up and down, remove them, and tap one to use it
+  now. The order is the order the app tries them in. A phone set up with one
+  address keeps it as the first and only entry.
+- **If the server in use stops answering, the app moves to the next one that
+  does** — checked every 15 seconds while the app is on screen (never in the
+  background), and only after two failed checks in a row, so a dropped packet
+  does not move you mid-edit. It opens the new server's start page, says so at
+  the bottom of the screen and in a notification on the new *Server failover*
+  channel (the permission is asked for when you save a second server), and
+  does not switch back by itself when the first one returns: pick it in the
+  list. When no server answers, the app says so once and keeps trying all of
+  them.
+- **Failover history** (from the server list, or the notice itself) keeps the
+  last 20 automatic switches with when, from where, to where and why ("timed
+  out", "connection refused", "HTTP 503", "not a Janma Kundali server"…).
+
 ## v2026.12.31
 
 ### Sync

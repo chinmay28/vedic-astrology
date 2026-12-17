@@ -6,7 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.MimeTypeMap
@@ -28,13 +31,21 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.snackbar.Snackbar
 import io.github.chinmay28.kundali.core.AcceptTypes
 import io.github.chinmay28.kundali.core.AppConfig
+import io.github.chinmay28.kundali.core.Failover
+import io.github.chinmay28.kundali.core.FailoverEvent
 import io.github.chinmay28.kundali.core.FileNames
 import io.github.chinmay28.kundali.core.LaunchTarget
 import io.github.chinmay28.kundali.core.Navigation
 import io.github.chinmay28.kundali.core.NavigationPolicy
 import io.github.chinmay28.kundali.core.Origin
+import io.github.chinmay28.kundali.core.ServerList
+import io.github.chinmay28.kundali.core.ServerProbe
+import io.github.chinmay28.kundali.core.Unreachable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * The app: Janma Kundali's own web interface, in a web view, from the server
@@ -46,6 +57,10 @@ import io.github.chinmay28.kundali.core.Origin
  * does not — a file picker, Downloads, a viewer for the PDF, the share sheet,
  * a real browser for links that leave the server — and a launcher shortcut
  * straight to the new-chart form.
+ *
+ * While it is on screen it also watches the server it shows, and moves to
+ * the next one on the list when that stops answering (failover): [Failover]
+ * decides, this runs the clock and the probes and carries the decision out.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var store: ConfigStore
@@ -61,6 +76,24 @@ class MainActivity : AppCompatActivity() {
 
     private var bridge: PageBridge? = null
     private var loaded = false
+
+    /** Set when the web view has moved to another server: its back history belongs to the old one. */
+    private var forgetHistory = false
+
+    // Failover: the policy is used only on [prober]'s one thread; [inFlight]
+    // and [watching] only on the main thread.
+    private val failover = Failover()
+    private var prober: ExecutorService? = null
+    private val ticker = Handler(Looper.getMainLooper())
+    private var watching = false
+    private var inFlight = false
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!watching) return
+            checkServers()
+            ticker.postDelayed(this, TICK_MS)
+        }
+    }
     private var pendingFiles: ValueCallback<Array<Uri>>? = null
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -94,7 +127,10 @@ class MainActivity : AppCompatActivity() {
         statusDetail = findViewById(R.id.status_detail)
         statusProgress = findViewById(R.id.status_progress)
         statusButtons = findViewById(R.id.status_buttons)
-        findViewById<View>(R.id.retry).setOnClickListener { load(null) }
+        findViewById<View>(R.id.retry).setOnClickListener {
+            onProber { failover.checkNow() }
+            load(null)
+        }
         findViewById<View>(R.id.settings).setOnClickListener { openSettings() }
 
         // The page lays itself out for the screen it is given (its app shell
@@ -132,14 +168,26 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (!::config.isInitialized || !config.configured) return
         val now = store.load()
-        if (now == config) return
-        // Back from settings with something changed.
-        val before = config
-        config = now
-        if (now.origin().getOrNull() != before.origin().getOrNull()) recreate()
+        if (now != config) {
+            // Back from settings or the server list with something changed.
+            val before = config
+            config = now
+            if (now.origin().getOrNull() != before.origin().getOrNull()) {
+                recreate()
+                return
+            }
+        }
+        startWatching()
+    }
+
+    override fun onPause() {
+        stopWatching()
+        super.onPause()
     }
 
     override fun onDestroy() {
+        stopWatching()
+        prober?.shutdownNow()
         bridge?.close()
         if (::web.isInitialized) {
             (web.parent as? ViewGroup)?.removeView(web)
@@ -170,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         web.settings.userAgentString = web.settings.userAgentString + " JanmaKundaliApp/" + BuildConfig.VERSION_NAME
 
         bridge = PageBridge(this, o, { config }, ::openSettings).also { it.install(web) }
+        prober = Executors.newSingleThreadExecutor { r -> Thread(r, "kundali-failover").apply { isDaemon = true } }
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -180,7 +229,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (o.contains(url) && statusButtons.visibility != View.VISIBLE) {
+                val here = origin ?: return
+                if (here.contains(url) && forgetHistory) {
+                    // The first page on a server failed over to: Back must not lead to the old one.
+                    forgetHistory = false
+                    view.clearHistory()
+                }
+                if (here.contains(url) && statusButtons.visibility != View.VISIBLE) {
                     loaded = true
                     hideStatus()
                 }
@@ -188,15 +243,19 @@ class MainActivity : AppCompatActivity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
+                val here = origin ?: return
                 loaded = false
-                showProblem(getString(R.string.cannot_reach, o.toString()), error.description?.toString(), retry = true)
+                showProblem(getString(R.string.cannot_reach, here.toString()), error.description?.toString(), retry = true)
+                // A network failure, not an HTTP error from the app: one failed
+                // probe, and the next one now.
+                if (here.contains(request.url.toString())) pageFailed(reasonOf(error.errorCode, error.description?.toString()))
             }
 
             @SuppressLint("WebViewClientOnReceivedSslError")
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
                 loaded = false
-                showProblem(getString(R.string.bad_certificate, o.toString()), null, retry = true)
+                showProblem(getString(R.string.bad_certificate, (origin ?: o).toString()), null, retry = true)
             }
         }
 
@@ -256,8 +315,9 @@ class MainActivity : AppCompatActivity() {
         // A plain link to a download on the server (the page itself uses
         // blob: anchors, which the bridge takes; this is the fallback).
         web.setDownloadListener { url, _, contentDisposition, mime, _ ->
+            val here = origin ?: return@setDownloadListener
             when {
-                o.contains(url) -> Downloads.fetch(this, o, url, FileNames.fromContentDisposition(contentDisposition), mime) {
+                here.contains(url) -> Downloads.fetch(this, here, url, FileNames.fromContentDisposition(contentDisposition), mime) {
                     Viewer.afterSaving(this, it, config)
                 }
                 url.startsWith("http") -> openExternally(url)
@@ -336,6 +396,121 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent(this, SettingsActivity::class.java))
     }
 
+    // --- failover ---
+
+    private fun startWatching() {
+        if (watching || prober == null) return
+        watching = true
+        ticker.post(tick)
+    }
+
+    private fun stopWatching() {
+        watching = false
+        ticker.removeCallbacks(tick)
+    }
+
+    /** Runs [block] on the failover thread, unless the screen is already gone. */
+    private fun onProber(block: () -> Unit): Boolean {
+        val worker = prober?.takeUnless { it.isShutdown } ?: return false
+        return try {
+            worker.execute(block)
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
+    }
+
+    /** On the tick: a round of probes on the worker thread, when one is due. */
+    private fun checkServers() {
+        if (inFlight) return
+        val list = config.servers
+        inFlight = onProber {
+            val now = SystemClock.elapsedRealtime()
+            val verdict = if (failover.isDue(now)) failover.round(list, now) { ServerProbe.check(it) } else null
+            runOnUiThread {
+                inFlight = false
+                if (verdict != null && !isDestroyed) act(verdict, list)
+            }
+        }
+    }
+
+    private fun pageFailed(reason: Unreachable) {
+        val list = config.servers
+        onProber { failover.pageFailed(list, reason) }
+    }
+
+    private fun act(verdict: Failover.Verdict, asked: ServerList) {
+        // The list moved under the round (an edit elsewhere): its answer is about another list.
+        if (asked != config.servers) return
+        when (verdict) {
+            is Failover.Verdict.Switch -> {
+                record(verdict)
+                moveTo(verdict.to.origin ?: return, asked.use(verdict.to))
+            }
+            is Failover.Verdict.NoneReachable -> if (verdict.announce) {
+                record(verdict)
+                loaded = false
+                showProblem(getString(R.string.cannot_reach, verdict.from.address), getString(R.string.failover_none_detail), retry = true)
+            }
+            is Failover.Verdict.Recovered -> {
+                // Back on the same server: a reload, not a failover. Only a
+                // page that is not showing is reloaded.
+                if (verdict.announced) notice(getString(R.string.failover_recovered, verdict.server.label), history = false)
+                if (!loaded) load(null)
+            }
+            is Failover.Verdict.SwitchBack -> {
+                notice(getString(R.string.failover_switched_back, verdict.to.label), history = false)
+                moveTo(verdict.to.origin ?: return, asked.use(verdict.to))
+            }
+            Failover.Verdict.Healthy, Failover.Verdict.Idle, is Failover.Verdict.Suspect -> Unit
+        }
+    }
+
+    /** Journals [verdict], and says so on the screen and in a notification. */
+    private fun record(verdict: Failover.Verdict) {
+        val event = FailoverEvent.of(verdict, System.currentTimeMillis()) ?: return
+        store.saveJournal(store.journal().add(event))
+        val text = FailoverNotices.text(this, event)
+        notice(text, history = true)
+        FailoverNotices.post(this, text)
+    }
+
+    /**
+     * Moves the web view to [to] in place: the start page (record ids are
+     * each server's own and would not resolve on another), with the origin
+     * lock and the page bridge moved to the new origin, and [servers] — the
+     * list with [to] in use — saved.
+     */
+    private fun moveTo(to: Origin, servers: ServerList) {
+        config = config.copy(servers = servers)
+        store.saveServers(servers)
+        bridge?.uninstall(web)
+        bridge?.close()
+        origin = to
+        bridge = PageBridge(this, to, { config }, ::openSettings).also { it.install(web) }
+        loaded = false
+        forgetHistory = true
+        showWaiting(getString(R.string.connecting, to.toString()))
+        web.loadUrl(to.url("/"))
+    }
+
+    private fun notice(text: String, history: Boolean) {
+        val bar = Snackbar.make(findViewById(R.id.root), text, Snackbar.LENGTH_LONG)
+        if (history) {
+            bar.setAction(R.string.history_short) { startActivity(Intent(this, FailoverHistoryActivity::class.java)) }
+        }
+        bar.show()
+    }
+
+    /** A web view's error code in the words of the journal. */
+    private fun reasonOf(code: Int, description: String?): Unreachable = when (code) {
+        WebViewClient.ERROR_TIMEOUT -> Unreachable.TimedOut
+        WebViewClient.ERROR_HOST_LOOKUP -> Unreachable.NameNotFound
+        WebViewClient.ERROR_CONNECT -> Unreachable.Refused
+        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> Unreachable.Certificate
+        else -> Unreachable.Other(description)
+    }
+
     // --- the panel in front of the page ---
 
     private fun showWaiting(text: String) {
@@ -360,5 +535,10 @@ class MainActivity : AppCompatActivity() {
     private fun hideStatus() {
         statusPanel.visibility = View.GONE
         web.visibility = View.VISIBLE
+    }
+
+    companion object {
+        /** How often the clock is looked at; [Failover] says when a probe is actually due. */
+        private const val TICK_MS = 1_000L
     }
 }

@@ -39,6 +39,9 @@ means `http://` on kundali-web's own port, **8777**; give a port if yours is
 different (`192.168.1.20:9090`). An `https://` or `http://` address with no
 port means the standard one, as for a server behind a reverse proxy.
 
+This is the first server on the list; you can add more later (see *More
+than one server*). An optional name is what the list calls it.
+
 **Continue** checks that a Janma Kundali server answers there (its
 `/api/health`) before keeping the address. If nothing answers — a typo, or a
 server that is off right now — it says so, and **Continue anyway** keeps the
@@ -78,7 +81,52 @@ Long-press the app's icon:
 
 The settings are also on the **Data & backup** screen (*This app → App
 settings*), and on the screen the app shows when it cannot reach the
-server. They hold the server's address and *Open reports after saving*.
+server. They hold the list of servers (*Connect to a server*), the
+*Failover history* and *Open reports after saving*.
+
+## More than one server
+
+If you run two Janma Kundali servers kept in sync (see the next section),
+the app can use either, and moves to the other by itself when the one it is
+showing stops answering.
+
+**App settings → Connect to a server** lists them. *Add a server* takes an
+address, as on the first screen, and an optional name ("Study Pi") that the
+list and the notices use. Tap a server to **use it now**, **edit** it, **move
+it up or down**, or **remove** it; the last one cannot be removed. The order
+is your preference: the order the app tries them in. The same address twice
+is refused. An app that was set up with one address before this version
+shows it as the first and only server.
+
+When you save a second server, the app asks to post notifications (Android
+13 and later) — that is how it tells you about a switch when you are not
+looking. You can refuse; the notice inside the app still shows.
+
+**Failover.** While the app is on screen it checks the server in use every
+15 seconds (its `/api/health`); a page that fails to load counts as a failed
+check too. After **two failed checks in a row** it tries the others in list
+order and opens the first that answers, on its start page (a chart open on
+one server has a different address on another). The bottom of the screen
+says *Couldn't reach A — switched to B*, with a *History* button, and a
+notification says the same. Nothing is checked while the app is in the
+background.
+
+- **It does not switch back by itself** when the first server returns, so a
+  page is never reloaded under you. Go back by tapping it in the list.
+- **If no server answers**, the app says so once, shows *Cannot reach* with
+  *Retry*, and keeps trying all of them every 15 seconds; the first to answer
+  is opened. With only one server there is nowhere to switch to, so nothing
+  is announced: the app shows *Cannot reach* as before, and reloads by itself
+  when the server answers again.
+
+**Failover history** (from the server list, or *History* on the notice)
+shows the last 20 automatic switches, newest first: when, from which server
+to which, and why the first was given up on — *timed out*, *connection
+refused*, *name not found*, *HTTP 503*, *not a Janma Kundali server*. *Clear*
+empties it. Switches you make yourself are not listed.
+
+Failover only chooses which server to show; it copies nothing. For both
+servers to hold the same charts, pair them as below.
 
 ## Syncing two servers
 
@@ -93,7 +141,8 @@ Kundalis* in the [README](../README.md).
 
 ## When the server cannot be reached
 
-The app shows what went wrong, with **Retry** and **App settings**. Pages
+The app shows what went wrong, with **Retry** and **App settings** — after
+first trying any other servers on the list (see *More than one server*). Pages
 you have already opened may still show from the web app's offline cache, as
 they do in an installed browser app, but nothing new is computed until the
 server is back.

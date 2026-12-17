@@ -218,6 +218,16 @@ The package is a layered pipeline: ephemeris → pure computation → rendering.
   `.dockerignore` keeps `apps/` out of the image, and setuptools only
   packages `kundali*`. Gradle there: `./gradlew :core:test :app:lintDebug
   :app:assembleRelease`.
+  Its configuration is an ordered list of servers (`core/ServerList`, one
+  active), and it fails over between them by itself: `core/Failover` is the
+  whole policy (15 s probes of `/api/health` through `core/ServerProbe` and
+  `Health`, two failures in a row, list order, no automatic fail-back -
+  `FAIL_BACK` - and "none reachable" announced once), with no threads or I/O,
+  and `core/FailoverJournal` keeps the last 20 events. `MainActivity` only
+  runs the clock, the probes and the switch; it probes only while on screen.
+  It needs nothing from the server beyond `/api/health`, so failover is not
+  sync: keep the two servers paired (`peersync.py`) for them to hold the
+  same charts.
 - Releases: `.github/workflows/release.yml` publishes the sdist, the wheel,
   `janma-kundali.apk` (a fixed name: `releases/latest/download/` links
   depend on it) and `SHA256SUMS`, for tag `v<version>`, and only when

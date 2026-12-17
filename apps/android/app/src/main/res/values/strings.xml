@@ -9,7 +9,7 @@
     <string name="save_to_downloads">Save to Downloads</string>
 
     <!-- First run -->
-    <string name="setup_intro">Janma Kundali runs on a server of your own — a Raspberry Pi, a desktop, a NAS — that computes the charts and renders the reports. This phone opens it. You can change the address later in the app\'s settings.</string>
+    <string name="setup_intro">Janma Kundali runs on a server of your own — a Raspberry Pi, a desktop, a NAS — that computes the charts and renders the reports. This phone opens it. You can add more servers later, in the app\'s settings, for the app to switch to if this one stops answering.</string>
     <string name="setup_address_hint">e.g. 192.168.1.20 or https://charts.example.com — port 8777 unless you give one</string>
     <string name="setup_checking">Checking…</string>
     <string name="setup_not_kundali">No Janma Kundali server answered at %1$s. Check the address, or continue anyway.</string>
@@ -25,6 +25,50 @@
     <string name="bad_certificate">%1$s has a certificate this phone does not trust. Install its CA in Android\'s settings, or connect over http on your own network.</string>
     <string name="retry">Retry</string>
     <string name="open_settings">App settings</string>
+
+    <!-- Connect to a server: the list (ServersActivity) and its form (SetupActivity) -->
+    <string name="servers_title">Connect to a server</string>
+    <string name="servers_intro">The app shows the server marked in use. If it stops answering, the app moves to the next one down the list that does, and tells you. Keep the servers in sync with each other (Data &amp; backup → Sync) so each holds the same charts. Tap a server to use it, edit it, move it or remove it.</string>
+    <plurals name="servers_summary">
+        <item quantity="one">%1$s</item>
+        <item quantity="other">%1$s in use, of %2$d servers</item>
+    </plurals>
+    <string name="server_row_title">%1$d. %2$s</string>
+    <string name="server_row_in_use">In use</string>
+    <string name="server_row_in_use_at">In use · %1$s</string>
+    <string name="server_add">Add a server</string>
+    <string name="server_add_title">Add a server</string>
+    <string name="server_edit_title">Edit server</string>
+    <string name="server_add_intro">Another Janma Kundali server for this phone to open: one kept in sync with the first, so that either can stand in for the other.</string>
+    <string name="server_name">Name (optional)</string>
+    <string name="server_name_hint">What the list and the failover notices call it, e.g. Study Pi</string>
+    <string name="server_use">Use this server</string>
+    <string name="server_edit">Edit</string>
+    <string name="server_move_up">Move up</string>
+    <string name="server_move_down">Move down</string>
+    <string name="server_remove">Remove</string>
+    <string name="server_remove_confirm">Remove %1$s from the list? Nothing on the server is touched.</string>
+    <string name="server_remove_last">At least one server is needed.</string>
+    <string name="notify_why">With two servers, the app can switch to the other when one stops answering. Allow notifications so it can tell you when it does.</string>
+    <string name="notify_allow">Continue</string>
+    <string name="notify_not_now">Not now</string>
+
+    <!-- Failover -->
+    <string name="failover_switched">Couldn\'t reach %1$s — switched to %2$s</string>
+    <string name="failover_none">Couldn\'t reach %1$s — no server on the list answers</string>
+    <string name="failover_none_detail">No server on the list answers. The app keeps trying all of them and opens the first that does.</string>
+    <string name="failover_recovered">%1$s is answering again</string>
+    <string name="failover_switched_back">Switched back to %1$s</string>
+    <string name="failover_channel">Server failover</string>
+    <string name="failover_channel_description">When the app switches to another server because the one in use stopped answering.</string>
+    <string name="failover_notification_title">Switched server</string>
+    <string name="history_title">Failover history</string>
+    <string name="history_short">History</string>
+    <string name="history_intro">The last 20 times the app switched server by itself, newest first. Switches you make are not listed.</string>
+    <string name="history_empty">No failovers yet.</string>
+    <string name="history_detail">%1$s · %2$s</string>
+    <string name="history_clear">Clear</string>
+    <string name="history_clear_confirm">Clear the failover history?</string>
 
     <!-- Files -->
     <string name="saved_to_downloads">Saved %1$s to Downloads/Janma Kundali</string>

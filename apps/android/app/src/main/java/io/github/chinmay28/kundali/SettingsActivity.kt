@@ -1,22 +1,20 @@
 package io.github.chinmay28.kundali
 
+import android.content.Intent
 import android.os.Bundle
-import android.text.InputType
 import android.view.View
 import androidx.activity.enableEdgeToEdge
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.preference.EditTextPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import com.google.android.material.appbar.MaterialToolbar
-import io.github.chinmay28.kundali.core.Origin
 
 /**
- * The app's own settings — which server, and what to do with a report once
- * it is saved. Everything about the charts is in the web app itself.
+ * The app's own settings — which servers (the list is [ServersActivity]),
+ * and what to do with a report once it is saved. Everything about the
+ * charts is in the web app itself.
  *
  * Changes are saved as they are made; the main screen picks them up when it
  * comes back, reconnecting if the server changed.
@@ -56,23 +54,27 @@ class SettingsActivity : AppCompatActivity() {
             preferenceManager.sharedPreferencesName = ConfigStore.FILE
             setPreferencesFromResource(R.xml.preferences, rootKey)
 
-            findPreference<EditTextPreference>(ConfigStore.KEY_ADDRESS)!!.apply {
-                setOnBindEditTextListener { it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
-                setOnPreferenceChangeListener { pref, v ->
-                    Origin.parse(v as String).fold(
-                        onSuccess = { o ->
-                            // Stored the way it will be read back: the origin, spelled out.
-                            (pref as EditTextPreference).text = o.toString()
-                            false
-                        },
-                        onFailure = { message(it.message ?: "That is not an address."); false },
-                    )
-                }
+            findPreference<Preference>(KEY_SERVERS)!!.setOnPreferenceClickListener {
+                startActivity(Intent(requireContext(), ServersActivity::class.java))
+                true
+            }
+            findPreference<Preference>(KEY_HISTORY)!!.setOnPreferenceClickListener {
+                startActivity(Intent(requireContext(), FailoverHistoryActivity::class.java))
+                true
             }
             findPreference<Preference>("version")!!.summary = BuildConfig.VERSION_NAME
             findPreference<Preference>("developer")!!.setOnPreferenceClickListener {
                 DevFlashOverlay.show(requireActivity())
                 true
+            }
+        }
+
+        override fun onResume() {
+            super.onResume()
+            // Back from the server list: say what is in use now.
+            val servers = ConfigStore(requireContext()).load().servers
+            findPreference<Preference>(KEY_SERVERS)?.summary = servers.active?.let { active ->
+                resources.getQuantityString(R.plurals.servers_summary, servers.size, active.label, servers.size)
             }
         }
 
@@ -83,8 +85,9 @@ class SettingsActivity : AppCompatActivity() {
             listView.clipToPadding = false
         }
 
-        private fun message(text: String) {
-            AlertDialog.Builder(requireContext()).setMessage(text).setPositiveButton(android.R.string.ok, null).show()
+        companion object {
+            private const val KEY_SERVERS = "servers"
+            private const val KEY_HISTORY = "failover_history"
         }
     }
 }
